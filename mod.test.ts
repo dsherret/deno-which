@@ -1382,6 +1382,131 @@ test("should deduplicate PATH and PATHEXT entries", async () => {
   });
 });
 
+test("should short-circuit on empty PATH and read isWindows once per lookup", async () => {
+  await runTest(async (which) => {
+    for (const pathVal of ["", undefined]) {
+      const envKeys: string[] = [];
+      let isWindowsReads = 0;
+      let statCalls = 0;
+      const environment: Environment = {
+        env(key) {
+          envKeys.push(key);
+          if (key === "PATH") return pathVal;
+          return undefined;
+        },
+        stat() {
+          statCalls++;
+          return Promise.reject(enoentErr);
+        },
+        statSync() {
+          statCalls++;
+          throw enoentErr;
+        },
+        lstat() {
+          return Promise.reject(new Error("not called"));
+        },
+        lstatSync() {
+          throw new Error("not called");
+        },
+        readLink() {
+          return Promise.reject(new Error("not called"));
+        },
+        readLinkSync() {
+          throw new Error("not called");
+        },
+        get isWindows() {
+          isWindowsReads++;
+          return true;
+        },
+      };
+      equal(await which("tool", environment), undefined);
+      equal(envKeys.join(","), "PATH");
+      equal(isWindowsReads, 1);
+      equal(statCalls, 0);
+    }
+
+    // full multi-dir / multi-PATHEXT search and path-like command each read isWindows once
+    let isWindowsReads = 0;
+    const probes: string[] = [];
+    const searchEnv: Environment = {
+      env(key) {
+        if (key === "PATH") {
+          return '"C:\\bin";C:/bin/;"C:\\bin\\";"C:\\other";C:\\other\\';
+        }
+        if (key === "PATHEXT") return ".EXE;.CMD";
+        return undefined;
+      },
+      stat(p) {
+        return Promise.resolve(this.statSync(p));
+      },
+      statSync(p) {
+        probes.push(p);
+        if (p === "C:\\other\\found.CMD" || p === "./local.CMD") {
+          return { isFile: true };
+        }
+        throw enoentErr;
+      },
+      lstat() {
+        return Promise.reject(new Error("not called"));
+      },
+      lstatSync() {
+        throw new Error("not called");
+      },
+      readLink() {
+        return Promise.reject(new Error("not called"));
+      },
+      readLinkSync() {
+        throw new Error("not called");
+      },
+      get isWindows() {
+        isWindowsReads++;
+        return true;
+      },
+    };
+
+    equal(await which("missing", searchEnv), undefined);
+    equal(isWindowsReads, 1);
+    equal(
+      probes.join(","),
+      "C:\\bin\\missing.EXE,C:\\bin\\missing.CMD,C:\\other\\missing.EXE,C:\\other\\missing.CMD",
+    );
+
+    isWindowsReads = 0;
+    equal(await which("found", searchEnv), "C:\\other\\found.CMD");
+    equal(isWindowsReads, 1);
+
+    isWindowsReads = 0;
+    equal(await which("./local", searchEnv), "./local.CMD");
+    equal(isWindowsReads, 1);
+
+    // quoted PATH ending in a closing quote or trailing semicolon
+    for (const quotedPath of ['"C:\\bin"', '"C:\\bin";']) {
+      const quotedProbes: string[] = [];
+      const quotedEnv: Environment = {
+        ...searchEnv,
+        env(key) {
+          if (key === "PATH") return quotedPath;
+          if (key === "PATHEXT") return ".EXE";
+          return undefined;
+        },
+        stat(p) {
+          return Promise.resolve(this.statSync(p));
+        },
+        statSync(p) {
+          quotedProbes.push(p);
+          if (p === "C:\\bin\\app.EXE") {
+            return { isFile: true };
+          }
+          throw enoentErr;
+        },
+        isWindows: true,
+      };
+      equal(await which("app", quotedEnv), "C:\\bin\\app.EXE");
+      equal(quotedProbes.join(","), "C:\\bin\\app.EXE");
+    }
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
