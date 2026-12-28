@@ -705,6 +705,50 @@ test("should return undefined for empty, trailing-separator, and dot directory c
   });
 });
 
+test("should fall back to default PATHEXT when PATHEXT is empty on windows", async () => {
+  await runTest(async (which) => {
+    for (const pathExt of ["", " ; ; ", undefined]) {
+      const files = new Set([
+        "C:\\bin\\tool.EXE",
+        "C:\\bin\\other.exe",
+        "./local-tool.EXE",
+      ]);
+      const environment: Environment = {
+        env(key) {
+          if (key === "PATH") return "C:\\bin";
+          if (key === "PATHEXT") return pathExt;
+          return undefined;
+        },
+        stat(p) {
+          return Promise.resolve(this.statSync(p));
+        },
+        statSync(p) {
+          if (files.has(p)) {
+            return { isFile: true };
+          }
+          throw new Error("not found");
+        },
+        lstat() {
+          return Promise.reject(new Error("not called"));
+        },
+        lstatSync() {
+          throw new Error("not called");
+        },
+        readLink() {
+          return Promise.reject(new Error("not called"));
+        },
+        readLinkSync() {
+          throw new Error("not called");
+        },
+        isWindows: true,
+      };
+      equal(await which("tool", environment), "C:\\bin\\tool.EXE");
+      equal(await which("other.exe", environment), "C:\\bin\\other.exe");
+      equal(await which("./local-tool", environment), "./local-tool.EXE");
+    }
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
