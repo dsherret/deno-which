@@ -215,7 +215,7 @@ async function pathMatches(
       requireExecutable,
     );
   } catch (statErr) {
-    if (isDenoNotCapableError(statErr)) {
+    if (isRuntimePermissionError(statErr)) {
       throw statErr;
     }
     // on Windows, EACCES on stat is the signal for Store app execution
@@ -239,7 +239,7 @@ async function followSymlinkChain(
     try {
       info = await environment.lstat(current);
     } catch (err) {
-      if (isDenoNotCapableError(err)) {
+      if (isRuntimePermissionError(err)) {
         throw err;
       }
       return false;
@@ -250,7 +250,7 @@ async function followSymlinkChain(
     try {
       target = await environment.readLink(current);
     } catch (err) {
-      if (isDenoNotCapableError(err)) {
+      if (isRuntimePermissionError(err)) {
         throw err;
       }
       return false;
@@ -343,7 +343,7 @@ function pathMatchesSync(
       requireExecutable,
     );
   } catch (statErr) {
-    if (isDenoNotCapableError(statErr)) {
+    if (isRuntimePermissionError(statErr)) {
       throw statErr;
     }
     // see comment in pathMatches
@@ -365,7 +365,7 @@ function followSymlinkChainSync(
     try {
       info = environment.lstatSync(current);
     } catch (err) {
-      if (isDenoNotCapableError(err)) {
+      if (isRuntimePermissionError(err)) {
         throw err;
       }
       return false;
@@ -376,7 +376,7 @@ function followSymlinkChainSync(
     try {
       target = environment.readLinkSync(current);
     } catch (err) {
-      if (isDenoNotCapableError(err)) {
+      if (isRuntimePermissionError(err)) {
         throw err;
       }
       return false;
@@ -547,13 +547,22 @@ function normalizeVerbatimPath(root: string, tail: string): string {
 }
 
 function isEaccesError(err: unknown): boolean {
-  return err != null && typeof err === "object" && "code" in err &&
-    (err as { code?: unknown }).code === "EACCES";
+  return getErrorCode(err) === "EACCES";
 }
 
-function isDenoNotCapableError(err: unknown): boolean {
+function isRuntimePermissionError(err: unknown): boolean {
   const notCapableError = denoGlobal?.errors?.NotCapable;
-  return notCapableError != null && err instanceof notCapableError;
+  if (notCapableError != null && err instanceof notCapableError) {
+    return true;
+  }
+  // Node.js --permission sandbox denials use ERR_ACCESS_DENIED
+  return getErrorCode(err) === "ERR_ACCESS_DENIED";
+}
+
+function getErrorCode(err: unknown): unknown {
+  return err != null && typeof err === "object" && "code" in err
+    ? (err as { code?: unknown }).code
+    : undefined;
 }
 
 interface SystemInfo {

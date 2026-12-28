@@ -1070,6 +1070,100 @@ test("should stop early on windows symlink cycles", async () => {
   });
 });
 
+test("should rethrow Node.js ERR_ACCESS_DENIED permission errors", async () => {
+  const accessDeniedErr = Object.assign(
+    new Error("Access to this API has been restricted."),
+    { code: "ERR_ACCESS_DENIED" },
+  );
+
+  // from stat / statSync
+  const statEnv: Environment = {
+    env(key) {
+      if (key === "PATH") return "/usr/bin";
+      return undefined;
+    },
+    stat() {
+      return Promise.reject(accessDeniedErr);
+    },
+    statSync() {
+      throw accessDeniedErr;
+    },
+    lstat() {
+      return Promise.reject(new Error("should not be called"));
+    },
+    lstatSync() {
+      throw new Error("should not be called");
+    },
+    readLink() {
+      return Promise.reject(new Error("should not be called"));
+    },
+    readLinkSync() {
+      throw new Error("should not be called");
+    },
+    isWindows: false,
+  };
+  await rejects(which("anything", statEnv), (err) => err === accessDeniedErr);
+  throws(
+    () => whichSync("anything", statEnv),
+    (err) => err === accessDeniedErr,
+  );
+
+  // from lstat / lstatSync during Windows EACCES fallback
+  const lstatEnv: Environment = {
+    env(key) {
+      if (key === "PATH") return "C:\\WindowsApps";
+      if (key === "PATHEXT") return ".EXE";
+      return undefined;
+    },
+    stat() {
+      return Promise.reject(eaccesErr);
+    },
+    statSync() {
+      throw eaccesErr;
+    },
+    lstat() {
+      return Promise.reject(accessDeniedErr);
+    },
+    lstatSync() {
+      throw accessDeniedErr;
+    },
+    readLink() {
+      return Promise.reject(new Error("should not be called"));
+    },
+    readLinkSync() {
+      throw new Error("should not be called");
+    },
+    isWindows: true,
+  };
+  await rejects(which("winget", lstatEnv), (err) => err === accessDeniedErr);
+  throws(
+    () => whichSync("winget", lstatEnv),
+    (err) => err === accessDeniedErr,
+  );
+
+  // from readLink / readLinkSync during Windows symlink walk
+  const readLinkEnv: Environment = {
+    ...lstatEnv,
+    lstat() {
+      return Promise.resolve({ isFile: false, isSymlink: true });
+    },
+    lstatSync() {
+      return { isFile: false, isSymlink: true };
+    },
+    readLink() {
+      return Promise.reject(accessDeniedErr);
+    },
+    readLinkSync() {
+      throw accessDeniedErr;
+    },
+  };
+  await rejects(which("winget", readLinkEnv), (err) => err === accessDeniedErr);
+  throws(
+    () => whichSync("winget", readLinkEnv),
+    (err) => err === accessDeniedErr,
+  );
+});
+
 async function runTest(
   action: (
     whichFunction: (
