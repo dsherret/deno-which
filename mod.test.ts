@@ -130,8 +130,7 @@ test(
     await withTempDir(async (tempPath) => {
       const exePath = path.join(tempPath, "my-custom-binary.exe");
       fs.copyFileSync(expectedCurlLocation, exePath);
-      const relativePath = "./" + path.relative(process.cwd(), tempPath) +
-        "/my-custom-binary";
+      const relativePath = "./my-custom-binary";
       equal(
         (await which(relativePath))?.toLowerCase(),
         (relativePath + ".exe").toLowerCase(),
@@ -492,7 +491,7 @@ test(
 );
 
 test("should get the path to a symlink", async () => {
-  await withTempDir((tempPath) => {
+  await withTempDir(async (tempPath) => {
     const newCurlPath = path.join(
       tempPath,
       "temp-curl-deno-which" + (isWindows ? ".exe" : ""),
@@ -502,6 +501,10 @@ test("should get the path to a symlink", async () => {
     process.env.PATH = tempPath + (isWindows ? ";" : ":") +
       (originalPath ?? "");
     try {
+      equal(
+        (await which("temp-curl-deno-which"))?.toLowerCase(),
+        newCurlPath.toLowerCase(),
+      );
       equal(
         whichSync("temp-curl-deno-which")?.toLowerCase(),
         newCurlPath.toLowerCase(),
@@ -1208,11 +1211,11 @@ async function withTempDir(action: (dirPath: string) => Promise<void> | void) {
   try {
     await action(dirPath);
   } finally {
+    process.chdir(originalDir);
     try {
       fs.rmSync(dirPath, { recursive: true, force: true });
     } catch {
       // ignore
     }
-    process.chdir(originalDir);
   }
 }
