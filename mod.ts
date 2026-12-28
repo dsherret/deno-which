@@ -233,6 +233,7 @@ async function followSymlinkChain(
   path: string,
 ): Promise<boolean> {
   let current = path;
+  let seen: Set<string> | undefined;
   for (let hops = 0; hops < 40; hops++) {
     let info;
     try {
@@ -254,7 +255,22 @@ async function followSymlinkChain(
       }
       return false;
     }
-    current = resolveLinkTarget(current, target);
+    if (target.length === 0) {
+      return false;
+    }
+    const next = resolveLinkTarget(current, target);
+    const nextKey = next.toLowerCase();
+    if (nextKey === current.toLowerCase()) {
+      return false;
+    }
+    if (hops > 0) {
+      seen ??= new Set([path.toLowerCase(), current.toLowerCase()]);
+      if (seen.has(nextKey)) {
+        return false;
+      }
+      seen.add(nextKey);
+    }
+    current = next;
   }
   return false;
 }
@@ -343,6 +359,7 @@ function followSymlinkChainSync(
   path: string,
 ): boolean {
   let current = path;
+  let seen: Set<string> | undefined;
   for (let hops = 0; hops < 40; hops++) {
     let info;
     try {
@@ -364,7 +381,22 @@ function followSymlinkChainSync(
       }
       return false;
     }
-    current = resolveLinkTarget(current, target);
+    if (target.length === 0) {
+      return false;
+    }
+    const next = resolveLinkTarget(current, target);
+    const nextKey = next.toLowerCase();
+    if (nextKey === current.toLowerCase()) {
+      return false;
+    }
+    if (hops > 0) {
+      seen ??= new Set([path.toLowerCase(), current.toLowerCase()]);
+      if (seen.has(nextKey)) {
+        return false;
+      }
+      seen.add(nextKey);
+    }
+    current = next;
   }
   return false;
 }
@@ -387,21 +419,131 @@ function isMatchingFile(
 }
 
 function resolveLinkTarget(linkPath: string, target: string): string {
-  if (isAbsolutePath(target)) {
+  // UNC, device/verbatim (\\?\, \\.\), NT (\??\), and drive-prefixed targets stand on their own
+  if (
+    hasDrivePrefix(target) ||
+    target.startsWith("\\??\\") ||
+    (target.length >= 2 &&
+      isWindowsSeparator(target.charCodeAt(0)) &&
+      isWindowsSeparator(target.charCodeAt(1)))
+  ) {
     return target;
+  }
+  // root-relative target (\foo or /foo): inherit volume/share root from linkPath
+  if (target.length > 0 && isWindowsSeparator(target.charCodeAt(0))) {
+    const root = getWindowsRootPrefix(linkPath);
+    if (root == null) {
+      return target;
+    }
+    if (isVerbatimPrefix(root)) {
+      return normalizeVerbatimPath(root, target);
+    }
+    return root + target;
   }
   const sepIdx = Math.max(
     linkPath.lastIndexOf("/"),
     linkPath.lastIndexOf("\\"),
   );
-  const dir = sepIdx >= 0 ? linkPath.slice(0, sepIdx + 1) : "";
-  return dir + target;
+  const dir = sepIdx >= 0
+    ? linkPath.slice(0, sepIdx + 1)
+    : hasDrivePrefix(linkPath)
+    ? linkPath.slice(0, 2)
+    : "";
+  const joined = dir + target;
+  if (isVerbatimPrefix(linkPath)) {
+    const root = getVerbatimRootPrefix(linkPath);
+    if (root != null) {
+      const tail = sepIdx >= root.length ? joined.slice(root.length) : target;
+      return normalizeVerbatimPath(root, tail);
+    }
+  }
+  return joined;
 }
 
-function isAbsolutePath(p: string): boolean {
-  if (p.startsWith("/") || p.startsWith("\\")) return true;
-  // windows drive-rooted (e.g. "C:\foo" or "C:/foo")
-  return /^[A-Za-z]:[\\/]/.test(p);
+function isVerbatimPrefix(p: string): boolean {
+  return p.startsWith("\\\\?\\") || p.startsWith("\\??\\");
+}
+
+function getWindowsRootPrefix(p: string): string | undefined {
+  if (isVerbatimPrefix(p)) {
+    return getVerbatimRootPrefix(p);
+  }
+  if (hasDrivePrefix(p)) {
+    return p.slice(0, 2);
+  }
+  if (
+    p.length >= 2 &&
+    isWindowsSeparator(p.charCodeAt(0)) &&
+    isWindowsSeparator(p.charCodeAt(1))
+  ) {
+    // \\.\UNC\server\share (or //./UNC/server/share)
+    if (
+      p.length >= 8 &&
+      p.charCodeAt(2) === 46 /* . */ &&
+      isWindowsSeparator(p.charCodeAt(3)) &&
+      p.slice(4, 7).toLowerCase() === "unc" &&
+      isWindowsSeparator(p.charCodeAt(7))
+    ) {
+      return getUncSharePrefix(p, 8);
+    }
+    return getUncSharePrefix(p, 2);
+  }
+  return undefined;
+}
+
+function getVerbatimRootPrefix(p: string): string | undefined {
+  // \\?\UNC\server\share or \??\UNC\server\share
+  if (
+    p.length >= 8 &&
+    p.slice(4, 7).toLowerCase() === "unc" &&
+    isWindowsSeparator(p.charCodeAt(7))
+  ) {
+    return getUncSharePrefix(p, 8);
+  }
+  // \\?\C:, \??\C:, or \\?\Volume{...}
+  let end = 4;
+  while (end < p.length && !isWindowsSeparator(p.charCodeAt(end))) {
+    end++;
+  }
+  return end > 4 ? p.slice(0, end) : undefined;
+}
+
+function getUncSharePrefix(p: string, startIndex: number): string | undefined {
+  let i = startIndex;
+  while (i < p.length && isWindowsSeparator(p.charCodeAt(i))) {
+    i++;
+  }
+  const serverStart = i;
+  while (i < p.length && !isWindowsSeparator(p.charCodeAt(i))) {
+    i++;
+  }
+  if (i === serverStart) {
+    return undefined;
+  }
+  while (i < p.length && isWindowsSeparator(p.charCodeAt(i))) {
+    i++;
+  }
+  const shareStart = i;
+  while (i < p.length && !isWindowsSeparator(p.charCodeAt(i))) {
+    i++;
+  }
+  return i > shareStart ? p.slice(0, i) : undefined;
+}
+
+function normalizeVerbatimPath(root: string, tail: string): string {
+  // Win32 disables "."/".." and "/" normalization on \\?\ verbatim paths
+  const parts: string[] = [];
+  for (const part of tail.split(/[/\\]+/)) {
+    if (part.length === 0 || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.length > 0 ? root + "\\" + parts.join("\\") : root + "\\";
 }
 
 function isEaccesError(err: unknown): boolean {
