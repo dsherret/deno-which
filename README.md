@@ -21,7 +21,7 @@ const pathToCurl = await which("curl");
 
 ## Custom Environment
 
-If you want to use this with an fake or in memory environment, then you can
+If you want to use this with a fake or in memory environment, then you can
 provide a custom environment as the second parameter.
 
 For example:
@@ -29,10 +29,9 @@ For example:
 ```ts
 const pathToCurl = await which("curl", {
   isWindows: true,
-  async stat(filePath: string): Promise<{ isFile: boolean }> {
-    // implement this
-  },
-  statSync(filePath: string): { isFile: boolean } {
+  async stat(
+    filePath: string,
+  ): Promise<{ isFile: boolean; mode?: number | null }> {
     // implement this
   },
   // lstat/readLink are used as a fallback on Windows when stat throws
@@ -43,13 +42,7 @@ const pathToCurl = await which("curl", {
   ): Promise<{ isFile: boolean; isSymlink: boolean }> {
     // implement this
   },
-  lstatSync(filePath: string): { isFile: boolean; isSymlink: boolean } {
-    // implement this
-  },
   async readLink(filePath: string): Promise<string> {
-    // implement this
-  },
-  readLinkSync(filePath: string): string {
     // implement this
   },
   env(key: string): string | undefined {
@@ -64,3 +57,6 @@ const pathToCurl = await which("curl", {
   },
 });
 ```
+
+When using `whichSync`, provide the synchronous `statSync`, `lstatSync`, and
+`readLinkSync` methods instead.
