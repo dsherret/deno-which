@@ -1167,6 +1167,27 @@ test("should rethrow Node.js ERR_ACCESS_DENIED permission errors", async () => {
   );
 });
 
+test(
+  "should not trigger globalThis.process lazy getter in Deno",
+  { skip: !("Deno" in globalThis) },
+  () => {
+    // deno-lint-ignore no-explicit-any
+    const deno = (globalThis as any).Deno;
+    const modUrl = new URL("./mod.ts", import.meta.url).href;
+    const script = [
+      'const before = Object.getOwnPropertyDescriptor(globalThis, "process")?.get;',
+      `const mod = await import(${JSON.stringify(modUrl)});`,
+      'mod.whichSync("curl");',
+      'await mod.which("curl");',
+      'const after = Object.getOwnPropertyDescriptor(globalThis, "process")?.get;',
+      "if (before !== undefined && after !== before) {",
+      '  throw new Error("globalThis.process getter was triggered");',
+      "}",
+    ].join("\n");
+    execFileSync(deno.execPath(), ["eval", script], { stdio: "pipe" });
+  },
+);
+
 async function runTest(
   action: (
     whichFunction: (

@@ -66,15 +66,27 @@ export interface WhichOptions {
   requireExecutable?: boolean;
 }
 
+interface NodeProcess {
+  env: Record<string, string | undefined>;
+  platform: string;
+  // deno-lint-ignore no-explicit-any
+  getBuiltinModule(id: string): any;
+}
+
 // dnt-shim-ignore
 // deno-lint-ignore no-explicit-any
 const denoGlobal: any = (globalThis as any).Deno;
-const nodeProcess = globalThis.process;
+// read globalThis.process lazily; accessing it in Deno loads node:process
+let nodeProcess: NodeProcess | undefined;
+function getNodeProcess(): NodeProcess {
+  return nodeProcess ??=
+    (globalThis as unknown as { process: NodeProcess }).process;
+}
 // deno-lint-ignore no-explicit-any
 let nodeFs: any | undefined;
 // deno-lint-ignore no-explicit-any
 function getNodeFs(): any {
-  return nodeFs ??= nodeProcess.getBuiltinModule("node:fs");
+  return nodeFs ??= getNodeProcess().getBuiltinModule("node:fs");
 }
 
 /** Default implementation that interacts with the file system and process env vars. */
@@ -83,7 +95,7 @@ export class RealEnvironment implements Environment {
     if (denoGlobal?.env) {
       return denoGlobal.env.get(key);
     }
-    return nodeProcess.env[key];
+    return getNodeProcess().env[key];
   }
 
   async stat(path: string): Promise<StatInfo> {
@@ -138,7 +150,7 @@ export class RealEnvironment implements Environment {
     if (denoGlobal?.build?.os) {
       return denoGlobal.build.os === "windows";
     }
-    return nodeProcess.platform === "win32";
+    return getNodeProcess().platform === "win32";
   }
 }
 
