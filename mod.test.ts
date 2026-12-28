@@ -1289,6 +1289,99 @@ test("should return undefined for broken symlinks and ENOTDIR paths", async () =
   });
 });
 
+test("should deduplicate PATH and PATHEXT entries", async () => {
+  await runTest(async (which) => {
+    // POSIX duplicate PATH entries (including trailing-slash variants)
+    const posixProbes: string[] = [];
+    const posixEnv: Environment = {
+      env(key) {
+        if (key === "PATH") return "/a:/a/:/b:/a:/b/";
+        return undefined;
+      },
+      stat(p) {
+        return Promise.resolve(this.statSync(p));
+      },
+      statSync(p) {
+        posixProbes.push(p);
+        throw enoentErr;
+      },
+      lstat() {
+        return Promise.reject(new Error("not called"));
+      },
+      lstatSync() {
+        throw new Error("not called");
+      },
+      readLink() {
+        return Promise.reject(new Error("not called"));
+      },
+      readLinkSync() {
+        throw new Error("not called");
+      },
+      isWindows: false,
+    };
+    equal(await which("missing", posixEnv), undefined);
+    equal(posixProbes.join(","), "/a/missing,/b/missing");
+
+    // Windows duplicate PATH (mixed-slash & trailing-slash) and PATHEXT (case-insensitive)
+    const winProbes: string[] = [];
+    const winPermRequests: string[] = [];
+    const winEnv: Environment = {
+      env(key) {
+        if (key === "PATH") {
+          return "C:/bin;C:\\bin;C:\\bin\\;C:\\other;C:/other/";
+        }
+        if (key === "PATHEXT") return ".EXE;.exe;.CMD;.cmd;.EXE";
+        return undefined;
+      },
+      stat(p) {
+        return Promise.resolve(this.statSync(p));
+      },
+      statSync(p) {
+        winProbes.push(p);
+        if (p === "C:\\other\\explicit.cmd") {
+          return { isFile: true };
+        }
+        throw enoentErr;
+      },
+      lstat() {
+        return Promise.reject(new Error("not called"));
+      },
+      lstatSync() {
+        throw new Error("not called");
+      },
+      readLink() {
+        return Promise.reject(new Error("not called"));
+      },
+      readLinkSync() {
+        throw new Error("not called");
+      },
+      requestPermission(folderPath) {
+        winPermRequests.push(folderPath);
+      },
+      isWindows: true,
+    };
+    equal(await which("missing", winEnv), undefined);
+    equal(winPermRequests.join(","), "C:\\bin\\,C:\\other\\");
+    equal(
+      winProbes.join(","),
+      "C:\\bin\\missing.EXE,C:\\bin\\missing.CMD,C:\\other\\missing.EXE,C:\\other\\missing.CMD",
+    );
+
+    // explicit extension after a duplicate PATHEXT entry bypasses PATHEXT
+    winProbes.length = 0;
+    equal(await which("explicit.cmd", winEnv), "C:\\other\\explicit.cmd");
+    equal(
+      winProbes.join(","),
+      "C:\\bin\\explicit.cmd,C:\\other\\explicit.cmd",
+    );
+
+    // path-like commands also use deduplicated PATHEXT
+    winProbes.length = 0;
+    equal(await which("./missing", winEnv), undefined);
+    equal(winProbes.join(","), "./missing,./missing.EXE,./missing.CMD");
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
