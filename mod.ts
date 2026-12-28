@@ -432,7 +432,7 @@ function getSystemInfo(
   }
 
   return {
-    pathItems: splitEnvValue(path, isWindows).map((item) =>
+    pathItems: splitPathValue(path, isWindows).map((item) =>
       normalizeDir(item, pathSeparator)
     ),
     pathExts: getPathExts(command, environment),
@@ -528,6 +528,37 @@ function commandHasPathSeparator(command: string, isWindows: boolean): boolean {
   return command.includes("/") || (isWindows && command.includes("\\"));
 }
 
+function splitPathValue(value: string, isWindows: boolean): string[] {
+  if (!isWindows || !value.includes('"')) {
+    return splitEnvValue(value, isWindows);
+  }
+  // Windows PATH entries may be double-quoted (including embedded semicolons)
+  const items: string[] = [];
+  let current = "";
+  let sliceStart = 0;
+  let inQuotes = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 34 /* " */) {
+      current += value.slice(sliceStart, i);
+      sliceStart = i + 1;
+      inQuotes = !inQuotes;
+    } else if (code === 59 /* ; */ && !inQuotes) {
+      const item = (current + value.slice(sliceStart, i)).trim();
+      if (item.length > 0) {
+        items.push(item);
+      }
+      current = "";
+      sliceStart = i + 1;
+    }
+  }
+  const last = (current + value.slice(sliceStart)).trim();
+  if (last.length > 0) {
+    items.push(last);
+  }
+  return items;
+}
+
 function splitEnvValue(value: string, isWindows: boolean) {
   const envValueSeparator = isWindows ? ";" : ":";
   return value
@@ -537,8 +568,11 @@ function splitEnvValue(value: string, isWindows: boolean) {
 }
 
 function normalizeDir(dirPath: string, pathSeparator: string) {
-  if (pathSeparator === "\\" && dirPath.includes("/")) {
-    dirPath = normalizeWindowsSeparators(dirPath, pathSeparator);
+  if (
+    pathSeparator === "\\" &&
+    (dirPath.includes("/") || dirPath.startsWith("\\\\\\"))
+  ) {
+    dirPath = normalizeWindowsSeparators(dirPath);
   }
   if (!dirPath.endsWith(pathSeparator)) {
     dirPath += pathSeparator;
@@ -546,11 +580,15 @@ function normalizeDir(dirPath: string, pathSeparator: string) {
   return dirPath;
 }
 
-function normalizeWindowsSeparators(dirPath: string, pathSeparator: string) {
-  // Preserve a UNC root's leading "\\"; collapse interior repeats only.
-  const isUncRoot = /^[/\\]{2}/.test(dirPath);
-  const head = isUncRoot ? pathSeparator + pathSeparator : "";
-  const rest = isUncRoot ? dirPath.slice(2) : dirPath;
-  return head +
-    rest.replaceAll("/", pathSeparator).replace(/\\+/g, pathSeparator);
+function normalizeWindowsSeparators(dirPath: string) {
+  // preserve a UNC root's leading "\\" while collapsing all other repeated separators
+  const isUncRoot = dirPath.length >= 2 &&
+    isWindowsSeparator(dirPath.charCodeAt(0)) &&
+    isWindowsSeparator(dirPath.charCodeAt(1));
+  const normalized = dirPath.replace(/[/\\]+/g, "\\");
+  return isUncRoot ? "\\" + normalized : normalized;
+}
+
+function isWindowsSeparator(code: number): boolean {
+  return code === 47 /* / */ || code === 92 /* \ */;
 }

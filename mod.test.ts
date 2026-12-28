@@ -749,6 +749,147 @@ test("should fall back to default PATHEXT when PATHEXT is empty on windows", asy
   });
 });
 
+test("should handle quoted PATH entries on windows", async () => {
+  await runTest(async (which) => {
+    const files = new Set([
+      "C:\\Program Files\\Git\\cmd\\git.EXE",
+      "C:\\Trailing\\Slash\\trail.EXE",
+      "C:\\My;App\\bin\\semi.EXE",
+      "C:\\Program Files\\Tools\\partial.EXE",
+      "C:\\Forward\\Dir\\fwd.EXE",
+      "C:\\Unclosed;Dir\\unclosed.EXE",
+    ]);
+    const environment: Environment = {
+      env(key) {
+        if (key === "PATH") {
+          return '"" ; "C:\\Program Files\\Git\\cmd";"C:\\Trailing\\Slash\\";"C:\\My;App\\bin";C:\\"Program Files"\\Tools;"C:/Forward/Dir";"C:\\Unclosed;Dir';
+        }
+        if (key === "PATHEXT") return ".EXE";
+        return undefined;
+      },
+      stat(p) {
+        return Promise.resolve(this.statSync(p));
+      },
+      statSync(p) {
+        if (files.has(p)) {
+          return { isFile: true };
+        }
+        throw new Error("not found");
+      },
+      lstat() {
+        return Promise.reject(new Error("not called"));
+      },
+      lstatSync() {
+        throw new Error("not called");
+      },
+      readLink() {
+        return Promise.reject(new Error("not called"));
+      },
+      readLinkSync() {
+        throw new Error("not called");
+      },
+      isWindows: true,
+    };
+    equal(
+      await which("git", environment),
+      "C:\\Program Files\\Git\\cmd\\git.EXE",
+    );
+    equal(
+      await which("trail", environment),
+      "C:\\Trailing\\Slash\\trail.EXE",
+    );
+    equal(await which("semi", environment), "C:\\My;App\\bin\\semi.EXE");
+    equal(
+      await which("partial", environment),
+      "C:\\Program Files\\Tools\\partial.EXE",
+    );
+    equal(await which("fwd", environment), "C:\\Forward\\Dir\\fwd.EXE");
+    equal(
+      await which("unclosed", environment),
+      "C:\\Unclosed;Dir\\unclosed.EXE",
+    );
+  });
+});
+
+test("should preserve quotes in PATH entries on non-windows", async () => {
+  await runTest(async (which) => {
+    const target = '/tmp/"quoted"/tool';
+    const environment: Environment = {
+      env(key) {
+        if (key === "PATH") return '/tmp/"quoted"';
+        return undefined;
+      },
+      stat(p) {
+        return Promise.resolve(this.statSync(p));
+      },
+      statSync(p) {
+        if (p === target) {
+          return { isFile: true, mode: 0o755 };
+        }
+        throw new Error("not found");
+      },
+      lstat() {
+        return Promise.reject(new Error("not called"));
+      },
+      lstatSync() {
+        throw new Error("not called");
+      },
+      readLink() {
+        return Promise.reject(new Error("not called"));
+      },
+      readLinkSync() {
+        throw new Error("not called");
+      },
+      isWindows: false,
+    };
+    equal(await which("tool", environment), target);
+  });
+});
+
+test("should collapse extra leading slashes on UNC PATH entries on windows", async () => {
+  await runTest(async (which) => {
+    for (
+      const pathEntry of [
+        "///server/share",
+        "\\\\/server/share",
+        "\\\\\\server\\share",
+      ]
+    ) {
+      const target = "\\\\server\\share\\foo.CMD";
+      const environment: Environment = {
+        env(key) {
+          if (key === "PATH") return pathEntry;
+          if (key === "PATHEXT") return ".CMD";
+          return undefined;
+        },
+        stat(p) {
+          return Promise.resolve(this.statSync(p));
+        },
+        statSync(p) {
+          if (p === target) {
+            return { isFile: true };
+          }
+          throw new Error("not found");
+        },
+        lstat() {
+          return Promise.reject(new Error("not called"));
+        },
+        lstatSync() {
+          throw new Error("not called");
+        },
+        readLink() {
+          return Promise.reject(new Error("not called"));
+        },
+        readLinkSync() {
+          throw new Error("not called");
+        },
+        isWindows: true,
+      };
+      equal(await which("foo", environment), target);
+    }
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
