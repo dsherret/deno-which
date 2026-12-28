@@ -890,6 +890,186 @@ test("should collapse extra leading slashes on UNC PATH entries on windows", asy
   });
 });
 
+test("should preserve drive/share root and normalize verbatim paths when walking windows symlinks", async () => {
+  await runTest(async (which) => {
+    const links: Record<string, string> = {
+      "D:\\bin\\root-rel.EXE": "\\Apps\\winget.exe",
+      "\\\\server\\share\\bin\\unc-root-rel.EXE": "\\Apps\\winget.exe",
+      "D:\\bin\\drive-rel.EXE": "E:link.exe",
+      "E:link.exe": "winget.exe",
+      "D:\\bin\\nt-path.EXE": "\\??\\C:\\mid\\link.exe",
+      "\\??\\C:\\mid\\link.exe": "..\\Apps/winget.exe",
+      "D:\\bin\\nt-root-rel.EXE": "\\??\\C:\\mid\\root-link.exe",
+      "\\??\\C:\\mid\\root-link.exe": "\\Tools\\winget.exe",
+      "C:\\bin\\verbatim.EXE": "\\\\?\\C:\\mid\\link.exe",
+      "\\\\?\\C:\\mid\\link.exe": "..\\..\\..\\Apps/winget.exe",
+      "C:\\bin\\verbatim-root-rel.EXE": "\\\\?\\C:\\mid\\root-link.exe",
+      "\\\\?\\C:\\mid\\root-link.exe": "/Apps/../Tools/winget.exe",
+      "C:\\bin\\verbatim-unc.EXE": "\\\\?\\UNC\\server\\share\\mid\\link.exe",
+      "\\\\?\\UNC\\server\\share\\mid\\link.exe": "..\\..\\Apps\\winget.exe",
+      "C:\\bin\\verbatim-unc-root-rel.EXE":
+        "\\\\?\\UNC\\server\\share\\mid\\root-link.exe",
+      "\\\\?\\UNC\\server\\share\\mid\\root-link.exe": "\\Apps\\winget.exe",
+      "C:\\bin\\verbatim-vol.EXE": "\\\\?\\Volume{1234}\\mid\\link.exe",
+      "\\\\?\\Volume{1234}\\mid\\link.exe": "\\Apps\\winget.exe",
+      "C:\\bin\\verbatim-bare-root.EXE": "\\\\?\\C:",
+      "\\\\?\\C:": "winget.exe",
+      "C:\\bin\\device-unc.EXE": "\\\\.\\UNC\\server\\share\\mid\\link.exe",
+      "\\\\.\\UNC\\server\\share\\mid\\link.exe": "\\Apps\\winget.exe",
+      "rel\\rel-root-rel.EXE": "\\RootOnly\\winget.exe",
+    };
+    const files = new Set([
+      "D:\\Apps\\winget.exe",
+      "\\\\server\\share\\Apps\\winget.exe",
+      "E:winget.exe",
+      "\\??\\C:\\Apps\\winget.exe",
+      "\\??\\C:\\Tools\\winget.exe",
+      "\\\\?\\C:\\Apps\\winget.exe",
+      "\\\\?\\C:\\Tools\\winget.exe",
+      "\\\\?\\C:\\winget.exe",
+      "\\\\?\\UNC\\server\\share\\Apps\\winget.exe",
+      "\\\\?\\Volume{1234}\\Apps\\winget.exe",
+      "\\\\.\\UNC\\server\\share\\Apps\\winget.exe",
+      "\\RootOnly\\winget.exe",
+    ]);
+    const environment: Environment = {
+      env(key) {
+        if (key === "PATH") {
+          return "D:\\bin;\\\\server\\share\\bin;C:\\bin;rel";
+        }
+        if (key === "PATHEXT") return ".EXE";
+        return undefined;
+      },
+      stat() {
+        return Promise.reject(eaccesErr);
+      },
+      statSync() {
+        throw eaccesErr;
+      },
+      lstat(p) {
+        return Promise.resolve(this.lstatSync(p));
+      },
+      lstatSync(p) {
+        if (p in links) {
+          return { isFile: false, isSymlink: true };
+        }
+        if (files.has(p)) {
+          return { isFile: true, isSymlink: false };
+        }
+        throw enoentErr;
+      },
+      readLink(p) {
+        return Promise.resolve(this.readLinkSync(p));
+      },
+      readLinkSync(p) {
+        if (p in links) {
+          return links[p];
+        }
+        throw new Error("not a symlink");
+      },
+      isWindows: true,
+    };
+    equal(await which("root-rel", environment), "D:\\bin\\root-rel.EXE");
+    equal(
+      await which("unc-root-rel", environment),
+      "\\\\server\\share\\bin\\unc-root-rel.EXE",
+    );
+    equal(await which("drive-rel", environment), "D:\\bin\\drive-rel.EXE");
+    equal(await which("nt-path", environment), "D:\\bin\\nt-path.EXE");
+    equal(await which("nt-root-rel", environment), "D:\\bin\\nt-root-rel.EXE");
+    equal(await which("verbatim", environment), "C:\\bin\\verbatim.EXE");
+    equal(
+      await which("verbatim-root-rel", environment),
+      "C:\\bin\\verbatim-root-rel.EXE",
+    );
+    equal(
+      await which("verbatim-unc", environment),
+      "C:\\bin\\verbatim-unc.EXE",
+    );
+    equal(
+      await which("verbatim-unc-root-rel", environment),
+      "C:\\bin\\verbatim-unc-root-rel.EXE",
+    );
+    equal(
+      await which("verbatim-vol", environment),
+      "C:\\bin\\verbatim-vol.EXE",
+    );
+    equal(
+      await which("verbatim-bare-root", environment),
+      "C:\\bin\\verbatim-bare-root.EXE",
+    );
+    equal(await which("device-unc", environment), "C:\\bin\\device-unc.EXE");
+    equal(
+      await which("rel-root-rel", environment),
+      "rel\\rel-root-rel.EXE",
+    );
+  });
+});
+
+test("should stop early on windows symlink cycles", async () => {
+  await runTest(async (which) => {
+    const links: Record<string, string> = {
+      "C:\\bin\\empty.EXE": "",
+      "C:\\bin\\self.EXE": "C:\\bin\\self.exe",
+      "C:\\bin\\two-hop-a.EXE": "C:\\bin\\two-hop-b.exe",
+      "C:\\bin\\two-hop-b.exe": "C:\\bin\\two-hop-a.exe",
+      "C:\\bin\\cycle-a.EXE": "C:\\bin\\cycle-b.exe",
+      "C:\\bin\\cycle-b.exe": "C:\\bin\\cycle-c.exe",
+      "C:\\bin\\cycle-c.exe": "C:\\bin\\cycle-b.exe",
+    };
+    let lstatCalls = 0;
+    const environment: Environment = {
+      env(key) {
+        if (key === "PATH") return "C:\\bin";
+        if (key === "PATHEXT") return ".EXE";
+        return undefined;
+      },
+      stat() {
+        return Promise.reject(eaccesErr);
+      },
+      statSync() {
+        throw eaccesErr;
+      },
+      lstat(p) {
+        return Promise.resolve(this.lstatSync(p));
+      },
+      lstatSync(p) {
+        lstatCalls++;
+        if (p in links) {
+          return { isFile: false, isSymlink: true };
+        }
+        throw enoentErr;
+      },
+      readLink(p) {
+        return Promise.resolve(this.readLinkSync(p));
+      },
+      readLinkSync(p) {
+        if (p in links) {
+          return links[p];
+        }
+        throw new Error("not a symlink");
+      },
+      isWindows: true,
+    };
+
+    lstatCalls = 0;
+    equal(await which("empty", environment), undefined);
+    equal(lstatCalls, 1);
+
+    lstatCalls = 0;
+    equal(await which("self", environment), undefined);
+    equal(lstatCalls, 1);
+
+    lstatCalls = 0;
+    equal(await which("two-hop-a", environment), undefined);
+    equal(lstatCalls, 2);
+
+    lstatCalls = 0;
+    equal(await which("cycle-a", environment), undefined);
+    equal(lstatCalls, 3);
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
