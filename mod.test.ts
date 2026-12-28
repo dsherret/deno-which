@@ -594,6 +594,117 @@ test("should resolve a command from a UNC PATH entry that uses forward slashes o
   });
 });
 
+test("should return undefined for empty, trailing-separator, and dot directory commands", async () => {
+  await runTest(async (which) => {
+    for (const isWindows of [false, true]) {
+      let statCalls = 0;
+      let requestPermissionCalls = 0;
+      const environment: Environment = {
+        env(key) {
+          if (key === "PATH") return isWindows ? "C:\\bin" : "/usr/bin";
+          if (key === "PATHEXT") return ".EXE;.CMD";
+          return undefined;
+        },
+        stat() {
+          statCalls++;
+          return Promise.resolve({ isFile: true, mode: 0o755 });
+        },
+        statSync() {
+          statCalls++;
+          return { isFile: true, mode: 0o755 };
+        },
+        lstat() {
+          return Promise.reject(new Error("should not be called"));
+        },
+        lstatSync() {
+          throw new Error("should not be called");
+        },
+        readLink() {
+          return Promise.reject(new Error("should not be called"));
+        },
+        readLinkSync() {
+          throw new Error("should not be called");
+        },
+        requestPermission() {
+          requestPermissionCalls++;
+        },
+        isWindows,
+      };
+
+      const invalidCommands = isWindows
+        ? [
+          "",
+          "/",
+          "\\",
+          "./",
+          ".\\",
+          "C:\\bin\\",
+          ".",
+          "..",
+          "/.",
+          "/..",
+          "\\.",
+          "\\..",
+          "\\\\.",
+          "./.",
+          "./..",
+          ".\\.",
+          ".\\..",
+          "C:\\bin\\.",
+          "C:\\bin\\..",
+          "C:",
+          "c:",
+          "C:.",
+          "C:..",
+        ]
+        : [
+          "",
+          "/",
+          "./",
+          "/usr/bin/",
+          ".",
+          "..",
+          "/.",
+          "/..",
+          "./.",
+          "./..",
+          "/usr/bin/.",
+          "/usr/bin/..",
+        ];
+      for (const cmd of invalidCommands) {
+        equal(await which(cmd, environment), undefined);
+      }
+      equal(statCalls, 0);
+      equal(requestPermissionCalls, 0);
+
+      // valid filenames starting or ending with dots should still be probed
+      equal(await which("./.hidden", environment), "./.hidden");
+      equal(
+        await which("tool.", environment),
+        isWindows ? "C:\\bin\\tool..EXE" : "/usr/bin/tool.",
+      );
+      equal(
+        await which("tool..", environment),
+        isWindows ? "C:\\bin\\tool...EXE" : "/usr/bin/tool..",
+      );
+      equal(
+        await which("...", environment),
+        isWindows ? "C:\\bin\\....EXE" : "/usr/bin/...",
+      );
+      equal(await which("./...", environment), "./...");
+      equal(
+        await which(".exe", environment),
+        isWindows ? "C:\\bin\\.exe" : "/usr/bin/.exe",
+      );
+      if (!isWindows) {
+        for (const cmd of ["\\", "foo\\", "\\.", "\\..", "C:", "C:.", "C:.."]) {
+          equal(await which(cmd, environment), "/usr/bin/" + cmd);
+        }
+      }
+    }
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
