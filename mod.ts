@@ -158,6 +158,9 @@ export async function which(
     new RealEnvironment(),
   options: WhichOptions = {},
 ): Promise<string | undefined> {
+  if (isInvalidCommand(command, environment.isWindows)) {
+    return undefined;
+  }
   const requireExecutable = options.requireExecutable ?? true;
   if (commandHasPathSeparator(command, environment.isWindows)) {
     if (await pathMatches(environment, command, requireExecutable)) {
@@ -267,6 +270,9 @@ export function whichSync(
     new RealEnvironment(),
   options: WhichOptions = {},
 ): string | undefined {
+  if (isInvalidCommand(command, environment.isWindows)) {
+    return undefined;
+  }
   const requireExecutable = options.requireExecutable ?? true;
   if (commandHasPathSeparator(command, environment.isWindows)) {
     if (pathMatchesSync(environment, command, requireExecutable)) {
@@ -457,6 +463,53 @@ function getPathExts(
   }
 
   return pathExts;
+}
+
+function isInvalidCommand(command: string, isWindows: boolean): boolean {
+  const len = command.length;
+  if (len === 0) {
+    return true;
+  }
+  const lastChar = command.charCodeAt(len - 1);
+  if (
+    lastChar === 47 /* / */ ||
+    (isWindows && lastChar === 92 /* \ */) ||
+    (isWindows && len === 2 && hasDrivePrefix(command))
+  ) {
+    return true;
+  }
+  // directory entries "." and ".." can never resolve to an executable file
+  if (lastChar === 46 /* . */) {
+    if (len === 1 || isSegmentBoundary(command, len - 1, isWindows)) {
+      return true;
+    }
+    if (
+      command.charCodeAt(len - 2) === 46 &&
+      (len === 2 || isSegmentBoundary(command, len - 2, isWindows))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSegmentBoundary(
+  path: string,
+  index: number,
+  isWindows: boolean,
+): boolean {
+  const prev = path.charCodeAt(index - 1);
+  return prev === 47 /* / */ ||
+    (isWindows && prev === 92 /* \ */) ||
+    (isWindows && index === 2 && hasDrivePrefix(path));
+}
+
+function hasDrivePrefix(path: string): boolean {
+  if (path.length < 2 || path.charCodeAt(1) !== 58 /* : */) {
+    return false;
+  }
+  const c = path.charCodeAt(0);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
 
 function commandHasPathSeparator(command: string, isWindows: boolean): boolean {
