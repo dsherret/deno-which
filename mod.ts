@@ -155,6 +155,7 @@ export class RealEnvironment implements Environment {
   }
 }
 
+const defaultEnvironment = new RealEnvironment();
 const defaultStatSync = RealEnvironment.prototype.statSync;
 const defaultLstatSync = RealEnvironment.prototype.lstatSync;
 
@@ -171,48 +172,56 @@ const defaultLstatSync = RealEnvironment.prototype.lstatSync;
 export async function which(
   command: string,
   environment: Omit<Environment, "statSync" | "lstatSync" | "readLinkSync"> =
-    new RealEnvironment(),
-  options: WhichOptions = {},
+    defaultEnvironment,
+  options?: WhichOptions,
 ): Promise<string | undefined> {
-  if (isInvalidCommand(command, environment.isWindows)) {
+  const isWindows = environment.isWindows;
+  if (isInvalidCommand(command, isWindows)) {
     return undefined;
   }
-  const requireExecutable = options.requireExecutable ?? true;
-  if (commandHasPathSeparator(command, environment.isWindows)) {
-    if (await pathMatches(environment, command, requireExecutable)) {
+  const requireExecutable = options?.requireExecutable ?? true;
+  if (commandHasPathSeparator(command, isWindows)) {
+    if (await pathMatches(environment, command, isWindows, requireExecutable)) {
       return command;
     }
-    const pathExts = getPathExts(command, environment);
+    const pathExts = getPathExts(command, environment, isWindows);
     if (pathExts == null) {
       return undefined;
     }
     for (const pathExt of pathExts) {
       const filePath = command + pathExt;
-      if (await pathMatches(environment, filePath, requireExecutable)) {
+      if (
+        await pathMatches(environment, filePath, isWindows, requireExecutable)
+      ) {
         return filePath;
       }
     }
     return undefined;
   }
 
-  const systemInfo = getSystemInfo(command, environment);
-  if (systemInfo == null) {
+  const pathEnv = environment.env("PATH");
+  if (!pathEnv) {
     return undefined;
   }
 
-  for (const pathItem of systemInfo.pathItems) {
-    const filePath = pathItem + command;
-    if (systemInfo.pathExts) {
+  const pathExts = getPathExts(command, environment, isWindows);
+  for (const pathItem of iterPathDirs(pathEnv, isWindows)) {
+    const basePath = pathItem + command;
+    if (pathExts) {
       environment.requestPermission?.(pathItem);
 
-      for (const pathExt of systemInfo.pathExts) {
-        const filePath = pathItem + command + pathExt;
-        if (await pathMatches(environment, filePath, requireExecutable)) {
+      for (const pathExt of pathExts) {
+        const filePath = basePath + pathExt;
+        if (
+          await pathMatches(environment, filePath, isWindows, requireExecutable)
+        ) {
           return filePath;
         }
       }
-    } else if (await pathMatches(environment, filePath, requireExecutable)) {
-      return filePath;
+    } else if (
+      await pathMatches(environment, basePath, isWindows, requireExecutable)
+    ) {
+      return basePath;
     }
   }
 
@@ -222,12 +231,15 @@ export async function which(
 async function pathMatches(
   environment: Omit<Environment, "statSync" | "lstatSync" | "readLinkSync">,
   path: string,
+  isWindows: boolean,
   requireExecutable: boolean,
 ): Promise<boolean> {
   try {
-    return isMatchingFile(
-      await environment.stat(path),
-      environment,
+    const info = await environment.stat(path);
+    return isMatchingFileInfo(
+      info.isFile,
+      info.mode,
+      isWindows,
       requireExecutable,
     );
   } catch (statErr) {
@@ -237,7 +249,7 @@ async function pathMatches(
     // on Windows, EACCES on stat is the signal for Store app execution
     // aliases and similar reparse points stat can't traverse — fall back
     // to lstat, and walk via readLink if the entry is itself a symlink
-    if (environment.isWindows && isEaccesError(statErr)) {
+    if (isWindows && isEaccesError(statErr)) {
       return await followSymlinkChain(environment, path);
     }
     return false;
@@ -299,27 +311,29 @@ async function followSymlinkChain(
 export function whichSync(
   command: string,
   environment: Omit<Environment, "stat" | "lstat" | "readLink"> =
-    new RealEnvironment(),
-  options: WhichOptions = {},
+    defaultEnvironment,
+  options?: WhichOptions,
 ): string | undefined {
-  if (isInvalidCommand(command, environment.isWindows)) {
+  const isWindows = environment.isWindows;
+  if (isInvalidCommand(command, isWindows)) {
     return undefined;
   }
-  const requireExecutable = options.requireExecutable ?? true;
+  const requireExecutable = options?.requireExecutable ?? true;
   const useNodeFastStatSync = !denoGlobal?.statSync &&
     environment.statSync === defaultStatSync;
-  if (commandHasPathSeparator(command, environment.isWindows)) {
+  if (commandHasPathSeparator(command, isWindows)) {
     if (
       pathMatchesSync(
         environment,
         command,
+        isWindows,
         requireExecutable,
         useNodeFastStatSync,
       )
     ) {
       return command;
     }
-    const pathExts = getPathExts(command, environment);
+    const pathExts = getPathExts(command, environment, isWindows);
     if (pathExts == null) {
       return undefined;
     }
@@ -329,6 +343,7 @@ export function whichSync(
         pathMatchesSync(
           environment,
           filePath,
+          isWindows,
           requireExecutable,
           useNodeFastStatSync,
         )
@@ -339,22 +354,24 @@ export function whichSync(
     return undefined;
   }
 
-  const systemInfo = getSystemInfo(command, environment);
-  if (systemInfo == null) {
+  const pathEnv = environment.env("PATH");
+  if (!pathEnv) {
     return undefined;
   }
 
-  for (const pathItem of systemInfo.pathItems) {
-    const filePath = pathItem + command;
-    if (systemInfo.pathExts) {
+  const pathExts = getPathExts(command, environment, isWindows);
+  for (const pathItem of iterPathDirs(pathEnv, isWindows)) {
+    const basePath = pathItem + command;
+    if (pathExts) {
       environment.requestPermission?.(pathItem);
 
-      for (const pathExt of systemInfo.pathExts) {
-        const filePath = pathItem + command + pathExt;
+      for (const pathExt of pathExts) {
+        const filePath = basePath + pathExt;
         if (
           pathMatchesSync(
             environment,
             filePath,
+            isWindows,
             requireExecutable,
             useNodeFastStatSync,
           )
@@ -365,12 +382,13 @@ export function whichSync(
     } else if (
       pathMatchesSync(
         environment,
-        filePath,
+        basePath,
+        isWindows,
         requireExecutable,
         useNodeFastStatSync,
       )
     ) {
-      return filePath;
+      return basePath;
     }
   }
 
@@ -380,6 +398,7 @@ export function whichSync(
 function pathMatchesSync(
   environment: Omit<Environment, "stat" | "lstat" | "readLink">,
   path: string,
+  isWindows: boolean,
   requireExecutable: boolean,
   useNodeFastStatSync: boolean,
 ): boolean {
@@ -393,13 +412,15 @@ function pathMatchesSync(
       return isMatchingFileInfo(
         info.isFile(),
         info.mode,
-        environment.isWindows,
+        isWindows,
         requireExecutable,
       );
     }
-    return isMatchingFile(
-      environment.statSync(path),
-      environment,
+    const info = environment.statSync(path);
+    return isMatchingFileInfo(
+      info.isFile,
+      info.mode,
+      isWindows,
       requireExecutable,
     );
   } catch (statErr) {
@@ -407,7 +428,7 @@ function pathMatchesSync(
       throw statErr;
     }
     // see comment in pathMatches
-    if (environment.isWindows && isEaccesError(statErr)) {
+    if (isWindows && isEaccesError(statErr)) {
       return followSymlinkChainSync(environment, path);
     }
     return false;
@@ -473,19 +494,6 @@ function followSymlinkChainSync(
     current = next;
   }
   return false;
-}
-
-function isMatchingFile(
-  info: StatInfo,
-  environment: Pick<Environment, "isWindows">,
-  requireExecutable: boolean,
-): boolean {
-  return isMatchingFileInfo(
-    info.isFile,
-    info.mode,
-    environment.isWindows,
-    requireExecutable,
-  );
 }
 
 function isMatchingFileInfo(
@@ -651,50 +659,6 @@ function getErrorCode(err: unknown): unknown {
     : undefined;
 }
 
-interface SystemInfo {
-  pathItems: string[];
-  pathExts: readonly string[] | undefined;
-  isNameMatch: (a: string, b: string) => boolean;
-}
-
-function getSystemInfo(
-  command: string,
-  environment: Pick<Environment, "isWindows" | "env">,
-): SystemInfo | undefined {
-  const isWindows = environment.isWindows;
-  const path = environment.env("PATH");
-  const pathSeparator = isWindows ? "\\" : "/";
-  if (path == null) {
-    return undefined;
-  }
-
-  const rawItems = splitPathValue(path, isWindows);
-  let pathItems: string[];
-  if (rawItems.length <= 1) {
-    pathItems = rawItems.length === 1
-      ? [normalizeDir(rawItems[0], pathSeparator)]
-      : [];
-  } else {
-    const seen = new Set<string>();
-    pathItems = [];
-    for (const item of rawItems) {
-      const normalized = normalizeDir(item, pathSeparator);
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        pathItems.push(normalized);
-      }
-    }
-  }
-
-  return {
-    pathItems,
-    pathExts: getPathExts(command, environment),
-    isNameMatch: isWindows
-      ? (a, b) => a.toLowerCase() === b.toLowerCase()
-      : (a, b) => a === b,
-  };
-}
-
 const DEFAULT_WINDOWS_PATH_EXTS: readonly string[] = [
   ".EXE",
   ".CMD",
@@ -710,15 +674,16 @@ const DEFAULT_WINDOWS_PATH_EXTS_LOWER: readonly string[] = [
 
 function getPathExts(
   command: string,
-  environment: Pick<Environment, "isWindows" | "env">,
+  environment: Pick<Environment, "env">,
+  isWindows: boolean,
 ): readonly string[] | undefined {
-  if (!environment.isWindows) {
+  if (!isWindows) {
     return undefined;
   }
 
   const pathExtText = environment.env("PATHEXT");
   let pathExts = pathExtText != null
-    ? splitEnvValue(pathExtText, true)
+    ? splitPathExt(pathExtText)
     : DEFAULT_WINDOWS_PATH_EXTS;
   if (pathExts.length === 0) {
     pathExts = DEFAULT_WINDOWS_PATH_EXTS;
@@ -813,43 +778,94 @@ function commandHasPathSeparator(command: string, isWindows: boolean): boolean {
   return command.includes("/") || (isWindows && command.includes("\\"));
 }
 
-function splitPathValue(value: string, isWindows: boolean): string[] {
+function* iterPathDirs(
+  value: string,
+  isWindows: boolean,
+): Generator<string, void, undefined> {
+  const pathSeparator = isWindows ? "\\" : "/";
+  let first: string | undefined;
+  let seen: Set<string> | undefined;
+
   if (!isWindows || !value.includes('"')) {
-    return splitEnvValue(value, isWindows);
+    const envValueSeparator = isWindows ? ";" : ":";
+    let start = 0;
+    while (start < value.length) {
+      let end = value.indexOf(envValueSeparator, start);
+      if (end === -1) {
+        end = value.length;
+      }
+      const item = value.slice(start, end).trim();
+      start = end + 1;
+      if (item.length === 0) {
+        continue;
+      }
+      const normalized = normalizeDir(item, pathSeparator);
+      if (first === undefined) {
+        first = normalized;
+        yield normalized;
+      } else if (seen === undefined) {
+        if (normalized !== first) {
+          seen = new Set([first, normalized]);
+          yield normalized;
+        }
+      } else if (!seen.has(normalized)) {
+        seen.add(normalized);
+        yield normalized;
+      }
+    }
+    return;
   }
+
   // Windows PATH entries may be double-quoted (including embedded semicolons)
-  const items: string[] = [];
   let current = "";
   let sliceStart = 0;
   let inQuotes = false;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code === 34 /* " */) {
+  for (let i = 0; i <= value.length; i++) {
+    const isEnd = i === value.length;
+    const code = isEnd ? 0 : value.charCodeAt(i);
+    if (!isEnd && code === 34 /* " */) {
       current += value.slice(sliceStart, i);
       sliceStart = i + 1;
       inQuotes = !inQuotes;
-    } else if (code === 59 /* ; */ && !inQuotes) {
+    } else if (isEnd || (code === 59 /* ; */ && !inQuotes)) {
       const item = (current + value.slice(sliceStart, i)).trim();
-      if (item.length > 0) {
-        items.push(item);
-      }
       current = "";
       sliceStart = i + 1;
+      if (item.length === 0) {
+        continue;
+      }
+      const normalized = normalizeDir(item, pathSeparator);
+      if (first === undefined) {
+        first = normalized;
+        yield normalized;
+      } else if (seen === undefined) {
+        if (normalized !== first) {
+          seen = new Set([first, normalized]);
+          yield normalized;
+        }
+      } else if (!seen.has(normalized)) {
+        seen.add(normalized);
+        yield normalized;
+      }
     }
   }
-  const last = (current + value.slice(sliceStart)).trim();
-  if (last.length > 0) {
-    items.push(last);
-  }
-  return items;
 }
 
-function splitEnvValue(value: string, isWindows: boolean) {
-  const envValueSeparator = isWindows ? ";" : ":";
-  return value
-    .split(envValueSeparator)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
+function splitPathExt(value: string): string[] {
+  const items: string[] = [];
+  let start = 0;
+  while (start < value.length) {
+    let end = value.indexOf(";", start);
+    if (end === -1) {
+      end = value.length;
+    }
+    const item = value.slice(start, end).trim();
+    if (item.length > 0) {
+      items.push(item);
+    }
+    start = end + 1;
+  }
+  return items;
 }
 
 function normalizeDir(dirPath: string, pathSeparator: string) {
