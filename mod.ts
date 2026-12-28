@@ -416,7 +416,7 @@ function isDenoNotCapableError(err: unknown): boolean {
 
 interface SystemInfo {
   pathItems: string[];
-  pathExts: string[] | undefined;
+  pathExts: readonly string[] | undefined;
   isNameMatch: (a: string, b: string) => boolean;
 }
 
@@ -442,21 +442,33 @@ function getSystemInfo(
   };
 }
 
+const DEFAULT_WINDOWS_PATH_EXTS: readonly string[] = [
+  ".EXE",
+  ".CMD",
+  ".BAT",
+  ".COM",
+];
+
 function getPathExts(
   command: string,
   environment: Pick<Environment, "isWindows" | "env">,
-): string[] | undefined {
+): readonly string[] | undefined {
   if (!environment.isWindows) {
     return undefined;
   }
 
-  const pathExtText = environment.env("PATHEXT") ?? ".EXE;.CMD;.BAT;.COM";
-  const pathExts = splitEnvValue(pathExtText, true);
+  const pathExtText = environment.env("PATHEXT");
+  let pathExts = pathExtText != null
+    ? splitEnvValue(pathExtText, true)
+    : DEFAULT_WINDOWS_PATH_EXTS;
+  if (pathExts.length === 0) {
+    pathExts = DEFAULT_WINDOWS_PATH_EXTS;
+  }
   const lowerCaseCommand = command.toLowerCase();
 
   for (const pathExt of pathExts) {
     // Do not use the pathExts if someone has provided a command
-    // that ends with the extenion of an executable extension
+    // that ends with the extension of an executable extension
     if (lowerCaseCommand.endsWith(pathExt.toLowerCase())) {
       return undefined;
     }
