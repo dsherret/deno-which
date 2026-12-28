@@ -88,6 +88,7 @@ let nodeFs: any | undefined;
 function getNodeFs(): any {
   return nodeFs ??= getNodeProcess().getBuiltinModule("node:fs");
 }
+const NO_THROW_STAT_OPTIONS = { throwIfNoEntry: false };
 
 /** Default implementation that interacts with the file system and process env vars. */
 export class RealEnvironment implements Environment {
@@ -153,6 +154,9 @@ export class RealEnvironment implements Environment {
     return getNodeProcess().platform === "win32";
   }
 }
+
+const defaultStatSync = RealEnvironment.prototype.statSync;
+const defaultLstatSync = RealEnvironment.prototype.lstatSync;
 
 /** Finds the path to the specified command asynchronously.
  *
@@ -302,8 +306,17 @@ export function whichSync(
     return undefined;
   }
   const requireExecutable = options.requireExecutable ?? true;
+  const useNodeFastStatSync = !denoGlobal?.statSync &&
+    environment.statSync === defaultStatSync;
   if (commandHasPathSeparator(command, environment.isWindows)) {
-    if (pathMatchesSync(environment, command, requireExecutable)) {
+    if (
+      pathMatchesSync(
+        environment,
+        command,
+        requireExecutable,
+        useNodeFastStatSync,
+      )
+    ) {
       return command;
     }
     const pathExts = getPathExts(command, environment);
@@ -312,7 +325,14 @@ export function whichSync(
     }
     for (const pathExt of pathExts) {
       const filePath = command + pathExt;
-      if (pathMatchesSync(environment, filePath, requireExecutable)) {
+      if (
+        pathMatchesSync(
+          environment,
+          filePath,
+          requireExecutable,
+          useNodeFastStatSync,
+        )
+      ) {
         return filePath;
       }
     }
@@ -331,11 +351,25 @@ export function whichSync(
 
       for (const pathExt of systemInfo.pathExts) {
         const filePath = pathItem + command + pathExt;
-        if (pathMatchesSync(environment, filePath, requireExecutable)) {
+        if (
+          pathMatchesSync(
+            environment,
+            filePath,
+            requireExecutable,
+            useNodeFastStatSync,
+          )
+        ) {
           return filePath;
         }
       }
-    } else if (pathMatchesSync(environment, filePath, requireExecutable)) {
+    } else if (
+      pathMatchesSync(
+        environment,
+        filePath,
+        requireExecutable,
+        useNodeFastStatSync,
+      )
+    ) {
       return filePath;
     }
   }
@@ -347,8 +381,22 @@ function pathMatchesSync(
   environment: Omit<Environment, "stat" | "lstat" | "readLink">,
   path: string,
   requireExecutable: boolean,
+  useNodeFastStatSync: boolean,
 ): boolean {
   try {
+    if (useNodeFastStatSync) {
+      // avoid throwing and capturing a stack trace on every missing PATH entry
+      const info = getNodeFs().statSync(path, NO_THROW_STAT_OPTIONS);
+      if (info == null) {
+        return false;
+      }
+      return isMatchingFileInfo(
+        info.isFile(),
+        info.mode,
+        environment.isWindows,
+        requireExecutable,
+      );
+    }
     return isMatchingFile(
       environment.statSync(path),
       environment,
@@ -370,20 +418,34 @@ function followSymlinkChainSync(
   environment: Pick<Environment, "lstatSync" | "readLinkSync">,
   path: string,
 ): boolean {
+  const useNodeFastLstatSync = !denoGlobal?.lstatSync &&
+    environment.lstatSync === defaultLstatSync;
   let current = path;
   let seen: Set<string> | undefined;
   for (let hops = 0; hops < 40; hops++) {
-    let info;
+    let isFile: boolean;
+    let isSymlink: boolean;
     try {
-      info = environment.lstatSync(current);
+      if (useNodeFastLstatSync) {
+        const info = getNodeFs().lstatSync(current, NO_THROW_STAT_OPTIONS);
+        if (info == null) {
+          return false;
+        }
+        isFile = info.isFile();
+        isSymlink = info.isSymbolicLink();
+      } else {
+        const info = environment.lstatSync(current);
+        isFile = info.isFile;
+        isSymlink = info.isSymlink;
+      }
     } catch (err) {
       if (isRuntimePermissionError(err)) {
         throw err;
       }
       return false;
     }
-    if (info.isFile) return true;
-    if (!info.isSymlink) return false;
+    if (isFile) return true;
+    if (!isSymlink) return false;
     let target;
     try {
       target = environment.readLinkSync(current);
@@ -418,14 +480,26 @@ function isMatchingFile(
   environment: Pick<Environment, "isWindows">,
   requireExecutable: boolean,
 ): boolean {
-  if (!info.isFile) {
+  return isMatchingFileInfo(
+    info.isFile,
+    info.mode,
+    environment.isWindows,
+    requireExecutable,
+  );
+}
+
+function isMatchingFileInfo(
+  isFile: boolean,
+  mode: number | null | undefined,
+  isWindows: boolean,
+  requireExecutable: boolean,
+): boolean {
+  if (!isFile) {
     return false;
   }
   // like POSIX command search, skip files without any execute bit set
-  if (
-    requireExecutable && !environment.isWindows && info.mode != null
-  ) {
-    return (info.mode & 0o111) !== 0;
+  if (requireExecutable && !isWindows && mode != null) {
+    return (mode & 0o111) !== 0;
   }
   return true;
 }
