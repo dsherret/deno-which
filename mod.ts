@@ -668,10 +668,26 @@ function getSystemInfo(
     return undefined;
   }
 
+  const rawItems = splitPathValue(path, isWindows);
+  let pathItems: string[];
+  if (rawItems.length <= 1) {
+    pathItems = rawItems.length === 1
+      ? [normalizeDir(rawItems[0], pathSeparator)]
+      : [];
+  } else {
+    const seen = new Set<string>();
+    pathItems = [];
+    for (const item of rawItems) {
+      const normalized = normalizeDir(item, pathSeparator);
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        pathItems.push(normalized);
+      }
+    }
+  }
+
   return {
-    pathItems: splitPathValue(path, isWindows).map((item) =>
-      normalizeDir(item, pathSeparator)
-    ),
+    pathItems,
     pathExts: getPathExts(command, environment),
     isNameMatch: isWindows
       ? (a, b) => a.toLowerCase() === b.toLowerCase()
@@ -684,6 +700,12 @@ const DEFAULT_WINDOWS_PATH_EXTS: readonly string[] = [
   ".CMD",
   ".BAT",
   ".COM",
+];
+const DEFAULT_WINDOWS_PATH_EXTS_LOWER: readonly string[] = [
+  ".exe",
+  ".cmd",
+  ".bat",
+  ".com",
 ];
 
 function getPathExts(
@@ -703,15 +725,41 @@ function getPathExts(
   }
   const lowerCaseCommand = command.toLowerCase();
 
-  for (const pathExt of pathExts) {
+  if (pathExts === DEFAULT_WINDOWS_PATH_EXTS) {
+    for (const lowerExt of DEFAULT_WINDOWS_PATH_EXTS_LOWER) {
+      // Do not use the pathExts if someone has provided a command
+      // that ends with the extension of an executable extension
+      if (lowerCaseCommand.endsWith(lowerExt)) {
+        return undefined;
+      }
+    }
+    return pathExts;
+  }
+
+  let seen: Set<string> | undefined;
+  let deduped: string[] | undefined;
+  for (let i = 0; i < pathExts.length; i++) {
+    const pathExt = pathExts[i];
+    const lowerExt = pathExt.toLowerCase();
     // Do not use the pathExts if someone has provided a command
     // that ends with the extension of an executable extension
-    if (lowerCaseCommand.endsWith(pathExt.toLowerCase())) {
+    if (lowerCaseCommand.endsWith(lowerExt)) {
       return undefined;
+    }
+    if (pathExts.length > 1) {
+      seen ??= new Set<string>();
+      if (seen.has(lowerExt)) {
+        deduped ??= pathExts.slice(0, i);
+        continue;
+      }
+      seen.add(lowerExt);
+      if (deduped != null) {
+        deduped.push(pathExt);
+      }
     }
   }
 
-  return pathExts;
+  return deduped ?? pathExts;
 }
 
 function isInvalidCommand(command: string, isWindows: boolean): boolean {
