@@ -1188,6 +1188,107 @@ test(
   },
 );
 
+test("should honor overridden or patched statSync/lstatSync on RealEnvironment", () => {
+  class CustomRealEnvironment extends RealEnvironment {
+    statSyncCalls = 0;
+    lstatSyncCalls = 0;
+
+    override get isWindows(): boolean {
+      return true;
+    }
+
+    override env(key: string): string | undefined {
+      if (key === "PATH") return "C:\\bin";
+      if (key === "PATHEXT") return ".EXE";
+      return undefined;
+    }
+
+    override statSync(): never {
+      this.statSyncCalls++;
+      throw eaccesErr;
+    }
+
+    override lstatSync(p: string) {
+      this.lstatSyncCalls++;
+      if (p === "C:\\bin\\app.EXE") {
+        return { isFile: true, isSymlink: false };
+      }
+      throw enoentErr;
+    }
+  }
+
+  const subEnv = new CustomRealEnvironment();
+  equal(whichSync("app", subEnv), "C:\\bin\\app.EXE");
+  equal(subEnv.statSyncCalls, 1);
+  equal(subEnv.lstatSyncCalls, 1);
+
+  // instance-level override
+  let instanceStatCalls = 0;
+  const instanceEnv = new RealEnvironment();
+  instanceEnv.statSync = () => {
+    instanceStatCalls++;
+    return { isFile: true, mode: 0o755 };
+  };
+  equal(
+    whichSync("./custom-instance-cmd", instanceEnv),
+    "./custom-instance-cmd",
+  );
+  equal(instanceStatCalls, 1);
+
+  // prototype-level patch (e.g. spies/mocks)
+  const originalStatSync = RealEnvironment.prototype.statSync;
+  const originalLstatSync = RealEnvironment.prototype.lstatSync;
+  let protoStatCalls = 0;
+  let protoLstatCalls = 0;
+  try {
+    RealEnvironment.prototype.statSync = () => {
+      protoStatCalls++;
+      throw eaccesErr;
+    };
+    RealEnvironment.prototype.lstatSync = () => {
+      protoLstatCalls++;
+      return { isFile: true, isSymlink: false };
+    };
+    class WindowsRealEnv extends RealEnvironment {
+      override get isWindows(): boolean {
+        return true;
+      }
+    }
+    equal(
+      whichSync("./proto-patched", new WindowsRealEnv()),
+      "./proto-patched",
+    );
+    equal(protoStatCalls, 1);
+    equal(protoLstatCalls, 1);
+  } finally {
+    RealEnvironment.prototype.statSync = originalStatSync;
+    RealEnvironment.prototype.lstatSync = originalLstatSync;
+  }
+
+  // direct RealEnvironment.statSync/lstatSync throw for missing paths
+  const missing = path.join(os.tmpdir(), "definitely-missing-stat-sync-xyz");
+  throws(() => new RealEnvironment().statSync(missing));
+  throws(() => new RealEnvironment().lstatSync(missing));
+});
+
+test("should return undefined for broken symlinks and ENOTDIR paths", async () => {
+  await withTempDir(async (tempPath) => {
+    const regularFile = path.join(tempPath, "regular-file");
+    fs.writeFileSync(regularFile, "data\n");
+    const brokenLink = path.join(
+      tempPath,
+      "broken-link" + (isWindows ? ".exe" : ""),
+    );
+    fs.symlinkSync(path.join(tempPath, "missing-target"), brokenLink);
+    const notDirChild = path.join(regularFile, "child");
+
+    equal(await which(brokenLink), undefined);
+    equal(whichSync(brokenLink), undefined);
+    equal(await which(notDirChild), undefined);
+    equal(whichSync(notDirChild), undefined);
+  });
+});
+
 async function runTest(
   action: (
     whichFunction: (
