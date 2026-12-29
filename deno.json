@@ -2,20 +2,23 @@
   "name": "@david/which",
   "exports": "./mod.ts",
   "tasks": {
-    "dnt": "deno run -A ./scripts/buildNpm.ts"
+    "dnt": "deno run -A ./scripts/buildNpm.ts",
+    "generate": "deno run -A gagen"
   },
   "publish": {
     "exclude": [
+      ".github",
       "scripts"
     ]
   },
   "exclude": [
-    ".github",
+    ".github/workflows/*.generated.yml",
     ".vscode",
     "npm/"
   ],
   "imports": {
     "@david/publish-on-tag": "jsr:@david/publish-on-tag@^0.2.0",
-    "@deno/dnt": "jsr:@deno/dnt@^0.44.0"
+    "@deno/dnt": "jsr:@deno/dnt@^0.44.0",
+    "gagen": "npm:gagen@^0.10.0"
   }
 }
