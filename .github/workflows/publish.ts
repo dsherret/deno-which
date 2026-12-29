@@ -1,13 +1,5 @@
 import { job, step, workflow } from "gagen";
-import {
-  checkout,
-  fmtCheck,
-  lint,
-  lintCi,
-  setupDeno,
-  testDeno,
-  testNode,
-} from "./_common.ts";
+import { checkout, setupDeno } from "./_common.ts";
 
 const setupNodePublish = step({
   uses: "actions/setup-node@v6",
@@ -32,12 +24,6 @@ const jsrPublish = step.dependsOn(checkout, setupDeno)({
   run: "deno run -A @david/publish-on-tag",
 });
 
-const checkJob = job("check", {
-  runsOn: "ubuntu-latest",
-  timeoutMinutes: 30,
-  steps: [fmtCheck, lint, lintCi, testDeno, testNode],
-});
-
 workflow({
   name: "publish",
   on: {
@@ -49,9 +35,7 @@ workflow({
     contents: "read",
   },
   jobs: [
-    checkJob,
     job("npm", {
-      needs: [checkJob],
       runsOn: "ubuntu-latest",
       permissions: {
         contents: "read",
@@ -61,7 +45,6 @@ workflow({
       steps: [npmPublish],
     }),
     job("jsr", {
-      needs: [checkJob],
       runsOn: "ubuntu-latest",
       permissions: {
         contents: "read",
