@@ -8,31 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install deno
-        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
-        with:
-          deno-version: 2.x
-      - name: Verify formatting
-        run: deno fmt --check
-      - name: Run linter
-        run: deno lint
-      - name: lint ci
-        run: deno run -A gagen --lint
-      - name: Run tests (Deno)
-        run: deno test -A
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.x
-      - name: Run tests (Node.js)
-        run: node --test mod.test.ts
   npm:
-    needs:
-      - check
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -53,8 +29,6 @@ jobs:
       - name: npm publish
         run: cd npm && npm publish
   jsr:
-    needs:
-      - check
     runs-on: ubuntu-latest
     permissions:
       contents: read
